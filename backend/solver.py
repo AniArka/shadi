@@ -107,9 +107,6 @@ def solve_seating(
     for g in sorted(guests, key=priority):
         candidates = [t["id"] for t in tables if can_place(g, t["id"])]
         if not candidates:
-            # Soft fallback: relax zone/access if totally full, still respect capacity
-            candidates = [t["id"] for t in tables if len(table_guests[t["id"]]) < table_map[t["id"]]["capacity"]]
-        if not candidates:
             unplaced.append(g)
             continue
         best_tid = max(candidates, key=lambda tid: score_table(g, tid))
@@ -120,9 +117,17 @@ def solve_seating(
 
     # Compute audit insights
     elders_total = sum(1 for g in guests if g.get("elderly"))
-    elders_in_warm = sum(1 for g in guests if g.get("elderly") and table_map[assignments[g["id"]]]["zone"] == "warm")
+    elders_in_warm = sum(
+        1
+        for g in guests
+        if g.get("elderly") and g["id"] in assignments and table_map[assignments[g["id"]]]["zone"] == "warm"
+    )
     wheelchair_total = sum(1 for g in guests if g.get("wheelchair"))
-    wheelchair_ok = sum(1 for g in guests if g.get("wheelchair") and table_map[assignments[g["id"]]]["wheelchair_accessible"])
+    wheelchair_ok = sum(
+        1
+        for g in guests
+        if g.get("wheelchair") and g["id"] in assignments and table_map[assignments[g["id"]]]["wheelchair_accessible"]
+    )
     uncle_a_table = assignments.get("G001", "—")
     uncle_b_table = assignments.get("G002", "—")
     uncle_separated = (

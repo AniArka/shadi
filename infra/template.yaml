@@ -25,6 +25,25 @@ Resources:
         - AttributeName: sk
           KeyType: RANGE
 
+  SolveApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      DefinitionBody:
+        openapi: "3.0.1"
+        info:
+          title: Shaadi API
+          version: "1.0"
+        paths: {}
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowHeaders:
+          - Content-Type
+        AllowMethods:
+          - POST
+          - OPTIONS
+
   SeatingSolverFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -40,8 +59,9 @@ Resources:
         SolveApi:
           Type: HttpApi
           Properties:
+            ApiId: !Ref SolveApi
             Path: /solve
-            Method: post
+            Method: POST
 
   SeatingWorkflowStateMachine:
     Type: AWS::Serverless::StateMachine
@@ -62,7 +82,7 @@ Resources:
 Outputs:
   ApiEndpoint:
     Description: HTTP API endpoint for seating solver
-    Value: !Sub "https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com/solve"
+    Value: !Sub "https://${SolveApi}.execute-api.${AWS::Region}.amazonaws.com/solve"
   DynamoTableName:
     Description: DynamoDB table storing seating plans & RSVP versions
     Value: !Ref SeatingPlansTable

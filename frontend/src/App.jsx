@@ -48,7 +48,24 @@ const CONSTRAINT_ITEMS = [
   },
 ];
 
+const DEFAULT_CONSTRAINTS = {
+  elders_warm_zone: true,
+  wheelchair_access: true,
+  uncle_separation: true,
+  dietary_grouping: true,
+  family_grouping: true,
+};
+
+function nextGuestId(guests) {
+  const maxNum = guests.reduce((max, guest) => {
+    const match = /^G(\d+)$/.exec(guest.id || '');
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 0);
+  return `G${String(maxNum + 1).padStart(3, '0')}`;
+}
+
 export default function App() {
+  const apiUrl = import.meta.env.VITE_API_URL || '';
   const [guests, setGuests] = useState([]);
   const [showGuestForm, setShowGuestForm] = useState(false);
   const [guestDraft, setGuestDraft] = useState({
@@ -58,61 +75,73 @@ export default function App() {
     elderly: false,
     wheelchair: false,
   });
-  const [constraints, setConstraints] = useState({
-    elders_warm_zone: true,
-    wheelchair_access: true,
-    uncle_separation: true,
-    dietary_grouping: true,
-    family_grouping: true,
-  });
-  const [prevAssignments, setPrevAssignments] = useState({});
+  const [constraints, setConstraints] = useState(DEFAULT_CONSTRAINTS);
+  const [result, setResult] = useState(() => solveSeating([], DEFAULT_CONSTRAINTS, {}));
+  const [isSolving, setIsSolving] = useState(false);
+  const [solveSource, setSolveSource] = useState(apiUrl ? 'aws' : 'local');
   const [view, setView] = useState('plan'); // plan | tables | guests
   const [selectedTableId, setSelectedTableId] = useState('T1');
   const [search, setSearch] = useState('');
   const [lastBanner, setLastBanner] = useState('');
 
-  const result = useMemo(
-    () => solveSeating(guests, constraints, prevAssignments),
-    [guests, constraints, prevAssignments]
-  );
-
   const selectedTable = result.tables.find((t) => t.id === selectedTableId) || result.tables[0];
 
-  const toggleConstraint = (key) => {
-    setPrevAssignments(result.assignments);
-    setConstraints((prev) => {
-      const nextConstraints = { ...prev, [key]: !prev[key] };
-      persistPlan(guests, nextConstraints);
-      return nextConstraints;
-    });
-    setLastBanner(`Updated constraint: ${key.replace(/_/g, ' ')}`);
-  };
+  const solveAndUpdate = async (nextGuests, nextConstraints, previousAssignments, successMessage) => {
+    if (!apiUrl) {
+      setResult(solveSeating(nextGuests, nextConstraints, previousAssignments));
+      setSolveSource('local');
+      setLastBanner(successMessage);
+      return;
+    }
 
-  const persistPlan = async (nextGuests, nextConstraints = constraints) => {
-    const apiUrl = import.meta.env.VITE_API_URL;
-    if (!apiUrl) return;
+    setIsSolving(true);
     try {
-      await fetch(apiUrl, {
+      const response = await fetch(apiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           event_id: 'live-shaadi',
           constraints: nextConstraints,
           guests: nextGuests,
-          previous_assignments: prevAssignments,
+          previous_assignments: previousAssignments,
         }),
       });
-    } catch {
-      setLastBanner('Live API unavailable. Changes are running in local realtime mode.');
+      if (!response.ok) {
+        const errBody = await response.text();
+        throw new Error(`API ${response.status}: ${errBody || 'Request failed'}`);
+      }
+      const apiResult = await response.json();
+      setResult(apiResult);
+      setSolveSource('aws');
+      setLastBanner(`${successMessage} (AWS API)`);
+    } catch (error) {
+      console.error('AWS solve request failed:', error);
+      setResult(solveSeating(nextGuests, nextConstraints, previousAssignments));
+      setSolveSource('offline-fallback');
+      setLastBanner('AWS API unavailable. Showing offline fallback result.');
+    } finally {
+      setIsSolving(false);
     }
+  };
+
+  const toggleConstraint = async (key) => {
+    const previousAssignments = result.assignments;
+    const nextConstraints = { ...constraints, [key]: !constraints[key] };
+    setConstraints(nextConstraints);
+    await solveAndUpdate(
+      guests,
+      nextConstraints,
+      previousAssignments,
+      `Updated constraint: ${key.replace(/_/g, ' ')}`
+    );
   };
 
   const handleAddGuest = async (event) => {
     event.preventDefault();
     if (!guestDraft.name.trim() || !guestDraft.family.trim()) return;
 
-    setPrevAssignments(result.assignments);
-    const id = `G${String(guests.length + 1).padStart(3, '0')}`;
+    const previousAssignments = result.assignments;
+    const id = nextGuestId(guests);
     const newGuest = {
       id,
       name: guestDraft.name.trim(),
@@ -127,23 +156,19 @@ export default function App() {
     setGuests(nextGuests);
     setGuestDraft({ name: '', family: '', diet: 'Veg', elderly: false, wheelchair: false });
     setShowGuestForm(false);
-    setLastBanner(`Added ${newGuest.name} and re-solved live.`);
-    await persistPlan(nextGuests);
+    await solveAndUpdate(nextGuests, constraints, previousAssignments, `Added ${newGuest.name} and re-solved live.`);
   };
 
   const handleRemoveGuest = async (guestId) => {
-    setPrevAssignments(result.assignments);
+    const previousAssignments = result.assignments;
     const nextGuests = guests.filter((guest) => guest.id !== guestId);
     setGuests(nextGuests);
-    setLastBanner('Guest removed and seating re-solved live.');
-    await persistPlan(nextGuests);
+    await solveAndUpdate(nextGuests, constraints, previousAssignments, 'Guest removed and seating re-solved live.');
   };
 
   const handleClearGuests = async () => {
-    setPrevAssignments({});
     setGuests([]);
-    setLastBanner('All live guest data cleared.');
-    await persistPlan([]);
+    await solveAndUpdate([], constraints, {}, 'All live guest data cleared.');
   };
 
   const filteredGuests = useMemo(() => {
@@ -399,6 +424,8 @@ export default function App() {
               <li>Uncle A: <b>{result.insights.uncle_a_table}</b> | Uncle B: <b>{result.insights.uncle_b_table}</b></li>
               <li>Average table fill: <b>{result.insights.avg_fill}</b> guests</li>
               <li>Guests moved on last re-solve: <b>{result.moved_count}</b></li>
+              <li>Unplaced guests: <b>{result.unplaced_count}</b></li>
+              <li>Solver source: <b>{isSolving ? 'Solving on AWS...' : solveSource}</b></li>
             </ul>
           </div>
         </aside>
