@@ -57,7 +57,11 @@ const DEFAULT_CONSTRAINTS = {
   family_grouping: true,
 };
 const EVENT_ID = import.meta.env.VITE_EVENT_ID || 'live-shaadi';
-const API_ROOT = (import.meta.env.VITE_API_URL || '').replace(/\/(solve|state)\/?$/, '').replace(/\/$/, '');
+const API_ROOT = (import.meta.env.VITE_API_URL || '')
+  .trim()
+  .split('?')[0]
+  .replace(/\/(solve|state)\/?$/, '')
+  .replace(/\/$/, '');
 const AUTH_DOMAIN = (import.meta.env.VITE_COGNITO_DOMAIN || '').replace(/\/$/, '');
 const COGNITO_CLIENT_ID = import.meta.env.VITE_COGNITO_CLIENT_ID;
 const AUTH_REDIRECT_URI = import.meta.env.VITE_AUTH_REDIRECT_URI || `${window.location.origin}/`;
@@ -278,9 +282,13 @@ export default function App() {
   };
 
   const toggleConstraint = async (key) => {
+    const prevConstraints = constraints;
     const nextConstraints = { ...constraints, [key]: !constraints[key] };
+    setConstraints(nextConstraints);
     if (await persistPlan(guests, nextConstraints, result.assignments)) {
       setLastBanner(`Updated constraint: ${key.replace(/_/g, ' ')}`);
+    } else {
+      setConstraints(prevConstraints);
     }
   };
 
