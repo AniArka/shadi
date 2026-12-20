@@ -57,36 +57,55 @@ jobs:
   deploy-backend:
     name: Deploy Backend (AWS SAM)
     needs: [backend-test, frontend-build]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.AWS_DEPLOY_ROLE_ARN != ''
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'ap-south-1' }}
       STACK_NAME: ${{ vars.AWS_STACK_NAME || 'shaadi-seating-solver' }}
     steps:
+      - name: Check AWS deploy secret
+        id: check
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          if [ -n "$AWS_DEPLOY_ROLE_ARN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping deploy: secrets.AWS_DEPLOY_ROLE_ARN is not set."
+          fi
+
       - name: Checkout repository
+        if: steps.check.outputs.configured == 'true'
         uses: actions/checkout@v4
 
       - name: Setup Python 3.11
+        if: steps.check.outputs.configured == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Setup AWS SAM CLI
+        if: steps.check.outputs.configured == 'true'
         uses: aws-actions/setup-sam@v2
 
       - name: Configure AWS credentials (OIDC)
+        if: steps.check.outputs.configured == 'true'
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: SAM validate
+        if: steps.check.outputs.configured == 'true'
         run: sam validate --template-file infra/template.yaml
 
       - name: SAM build
+        if: steps.check.outputs.configured == 'true'
         run: sam build --template-file infra/template.yaml
 
       - name: SAM deploy
+        if: steps.check.outputs.configured == 'true'
         run: |
           sam deploy \
             --stack-name "${{ env.STACK_NAME }}" \
