@@ -6,7 +6,7 @@ Constraints handled:
   Hard:
     1. Elderly-first warm zone (grandparents / elders away from draughts)
     2. Wheelchair-accessible tables with clear routes from entrance
-    3. Conflict separation (e.g., Uncle A and Uncle B never at the same table)
+    3. Conflict separation (guests marked as conflicts never share a table)
     4. Table capacity limits
   Soft (optimised):
     5. Family grouping (keep same family together)
@@ -31,6 +31,58 @@ DEFAULT_TABLES: list[dict[str, Any]] = [
 ]
 
 DIETS = ["Veg", "Non-Veg", "Jain"]
+CONSTRAINT_KEYS = {
+    "elders_warm_zone",
+    "wheelchair_access",
+    "conflict_separation",
+    "dietary_grouping",
+    "family_grouping",
+}
+
+
+def validate_constraints(constraints: dict[str, bool] | None) -> None:
+    if constraints is None:
+        return
+    if not isinstance(constraints, dict):
+        raise ValueError("Constraints must be an object")
+    if any(
+        key not in CONSTRAINT_KEYS or not isinstance(value, bool)
+        for key, value in constraints.items()
+    ):
+        raise ValueError("Constraints must contain only known boolean settings")
+
+
+def validate_guests(guests: list[dict[str, Any]]) -> None:
+    if not isinstance(guests, list) or len(guests) > 1000:
+        raise ValueError("Guests must be a list of no more than 1000 records")
+
+    guest_ids: set[str] = set()
+    for guest in guests:
+        if not isinstance(guest, dict):
+            raise ValueError("Each guest must be an object")
+        for field in ("id", "name", "family"):
+            value = guest.get(field)
+            if not isinstance(value, str) or not value.strip() or len(value) > 160:
+                raise ValueError(f"Guest {field} must be a non-empty string of at most 160 characters")
+        if guest["id"] in guest_ids:
+            raise ValueError("Guest IDs must be unique")
+        guest_ids.add(guest["id"])
+        if guest.get("diet") not in DIETS:
+            raise ValueError("Guest diet must be Veg, Non-Veg, or Jain")
+        for field in ("elderly", "wheelchair"):
+            if field in guest and not isinstance(guest[field], bool):
+                raise ValueError(f"Guest {field} must be a boolean")
+        conflicts = guest.get("conflict_with", [])
+        if not isinstance(conflicts, list) or any(not isinstance(item, str) for item in conflicts):
+            raise ValueError("Guest conflict_with must be a list of guest IDs")
+        if guest["id"] in conflicts:
+            raise ValueError("A guest cannot conflict with themselves")
+        if guest.get("rsvp", "confirmed") not in ("confirmed", "cancelled"):
+            raise ValueError("Guest rsvp must be confirmed or cancelled")
+
+    for guest in guests:
+        if any(conflict_id not in guest_ids for conflict_id in guest.get("conflict_with", [])):
+            raise ValueError("Guest conflicts must reference guests in this event")
 
 
 def solve_seating(
@@ -39,12 +91,15 @@ def solve_seating(
     constraints: dict[str, bool] | None = None,
     previous_assignments: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    guests = [g for g in (guests or []) if g.get("rsvp", "confirmed") != "cancelled"]
+    guest_records = guests or []
+    validate_guests(guest_records)
+    validate_constraints(constraints)
+    guests = [g for g in guest_records if g.get("rsvp", "confirmed") != "cancelled"]
     tables = tables or DEFAULT_TABLES
     c = {
         "elders_warm_zone": True,
         "wheelchair_access": True,
-        "uncle_separation": True,
+        "conflict_separation": True,
         "dietary_grouping": True,
         "family_grouping": True,
         **(constraints or {}),
@@ -64,7 +119,7 @@ def solve_seating(
             return False
         if c["wheelchair_access"] and guest.get("wheelchair") and not t["wheelchair_accessible"]:
             return False
-        if c["uncle_separation"]:
+        if c["conflict_separation"]:
             conflicts = set(guest.get("conflict_with", []))
             for other in table_guests[tid]:
                 if other["id"] in conflicts or guest["id"] in set(other.get("conflict_with", [])):
@@ -107,6 +162,9 @@ def solve_seating(
     for g in sorted(guests, key=priority):
         candidates = [t["id"] for t in tables if can_place(g, t["id"])]
         if not candidates:
+            # Soft fallback: relax zone/access if totally full, still respect capacity
+            candidates = [t["id"] for t in tables if len(table_guests[t["id"]]) < table_map[t["id"]]["capacity"]]
+        if not candidates:
             unplaced.append(g)
             continue
         best_tid = max(candidates, key=lambda tid: score_table(g, tid))
@@ -117,23 +175,18 @@ def solve_seating(
 
     # Compute audit insights
     elders_total = sum(1 for g in guests if g.get("elderly"))
-    elders_in_warm = sum(
-        1
-        for g in guests
-        if g.get("elderly") and g["id"] in assignments and table_map[assignments[g["id"]]]["zone"] == "warm"
-    )
+    elders_in_warm = sum(1 for g in guests if g.get("elderly") and table_map[assignments[g["id"]]]["zone"] == "warm")
     wheelchair_total = sum(1 for g in guests if g.get("wheelchair"))
-    wheelchair_ok = sum(
-        1
-        for g in guests
-        if g.get("wheelchair") and g["id"] in assignments and table_map[assignments[g["id"]]]["wheelchair_accessible"]
-    )
-    uncle_a_table = assignments.get("G001", "—")
-    uncle_b_table = assignments.get("G002", "—")
-    uncle_separated = (
-        "G001" not in assignments
-        or "G002" not in assignments
-        or uncle_a_table != uncle_b_table
+    wheelchair_ok = sum(1 for g in guests if g.get("wheelchair") and table_map[assignments[g["id"]]]["wheelchair_accessible"])
+    conflict_pairs = {
+        tuple(sorted((guest["id"], conflict_id)))
+        for guest in guests
+        for conflict_id in guest.get("conflict_with", [])
+        if guest["id"] in assignments and conflict_id in assignments
+    }
+    separated_conflict_pairs = sum(
+        assignments[guest_id] != assignments[conflict_id]
+        for guest_id, conflict_id in conflict_pairs
     )
 
     diet_counts_by_table = {
@@ -172,7 +225,7 @@ def solve_seating(
         len(unplaced) == 0
         and (not c["elders_warm_zone"] or elders_in_warm == elders_total)
         and (not c["wheelchair_access"] or wheelchair_ok == wheelchair_total)
-        and (not c["uncle_separation"] or uncle_separated)
+        and (not c["conflict_separation"] or separated_conflict_pairs == len(conflict_pairs))
     )
 
     return {
@@ -188,9 +241,8 @@ def solve_seating(
             "wheelchair_total": wheelchair_total,
             "wheelchair_ok": wheelchair_ok,
             "wheelchair_tables": sum(1 for t in tables if t["wheelchair_accessible"]),
-            "uncle_a_table": uncle_a_table,
-            "uncle_b_table": uncle_b_table,
-            "uncle_separated": uncle_separated,
+            "conflict_pairs": len(conflict_pairs),
+            "conflicts_separated": separated_conflict_pairs,
             "avg_fill": round(len(guests) / max(1, len(tables)), 1),
         },
         "tables": table_summaries,

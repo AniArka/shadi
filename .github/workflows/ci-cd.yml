@@ -28,8 +28,13 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt httpx
+
       - name: Run backend unit tests
-        run: python -m unittest discover -s tests -v
+        env:
+          PYTHONPATH: backend
+        run: python -m unittest discover -s backend/tests -v
 
   frontend-build:
     name: Frontend Build (Vite)
