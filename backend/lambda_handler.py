@@ -13,6 +13,9 @@ from solver import solve_seating, validate_guests
 
 TABLE_NAME = os.environ.get("TABLE_NAME", "")
 STATE_MACHINE_ARN = os.environ.get("STATE_MACHINE_ARN", "")
+ALLOW_PUBLIC_API = os.environ.get("ALLOW_PUBLIC_API", "").lower() == "true"
+CORS_ORIGIN = os.environ.get("CORS_ORIGIN", "*")
+_MEM_STATE: dict[str, dict[str, Any]] = {}
 DEFAULT_CONSTRAINTS = {
     "elders_warm_zone": True,
     "wheelchair_access": True,
@@ -54,6 +57,19 @@ def _dynamodb_safe(value: Any) -> Any:
 
 
 def _load_state(event_id: str) -> dict[str, Any]:
+    if not TABLE_NAME and ALLOW_PUBLIC_API:
+        return _MEM_STATE.get(
+            event_id,
+            {
+                "event_id": event_id,
+                "guests": [],
+                "constraints": DEFAULT_CONSTRAINTS.copy(),
+                "assignments": {},
+                "result": solve_seating(guests=[], constraints=DEFAULT_CONSTRAINTS),
+                "version": 0,
+                "updated_at": None,
+            },
+        )
     response = _dynamodb_table().get_item(
         Key={"pk": f"EVENT#{event_id}", "sk": "STATE"},
         ConsistentRead=True,
@@ -92,6 +108,22 @@ def _save_to_dynamodb(
     event_id: str,
     expected_version: int,
 ) -> int:
+    if not TABLE_NAME and ALLOW_PUBLIC_API:
+        current = _load_state(event_id)
+        if expected_version != current["version"]:
+            raise StateConflict()
+        next_version = expected_version + 1
+        updated_at = int(time.time() * 1000)
+        _MEM_STATE[event_id] = {
+            "event_id": event_id,
+            "guests": guests,
+            "constraints": constraints,
+            "assignments": result["assignments"],
+            "result": result,
+            "version": next_version,
+            "updated_at": updated_at,
+        }
+        return next_version
     table = _dynamodb_table()
     next_version = expected_version + 1
     updated_at = int(time.time() * 1000)
@@ -160,9 +192,16 @@ def _save_to_dynamodb(
 
 
 def _response(status_code: int, payload: dict[str, Any]) -> dict[str, Any]:
+    headers = {"Content-Type": "application/json"}
+    if ALLOW_PUBLIC_API:
+        headers.update({
+            "Access-Control-Allow-Origin": CORS_ORIGIN,
+            "Access-Control-Allow-Headers": "Content-Type,Authorization",
+            "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+        })
     return {
         "statusCode": status_code,
-        "headers": {"Content-Type": "application/json"},
+        "headers": headers,
         "body": json.dumps(_json_safe(payload)),
     }
 
@@ -180,12 +219,12 @@ def _api_path(event: dict[str, Any]) -> str:
 
 
 def _authorized_event_id(event: dict[str, Any], requested_event_id: Any) -> str:
-    claims = (
-        event.get("requestContext", {})
-        .get("authorizer", {})
-        .get("jwt", {})
-        .get("claims", {})
-    )
+    jwt = event.get("requestContext", {}).get("authorizer", {}).get("jwt")
+    if not jwt and ALLOW_PUBLIC_API:
+        if not requested_event_id:
+            raise PermissionError("event_id is required")
+        return str(requested_event_id)
+    claims = (jwt or {}).get("claims", {})
     authorized_event_id = claims.get("custom:event_id")
     if not authorized_event_id or requested_event_id != authorized_event_id:
         raise PermissionError("The signed-in user is not authorized for this event")
@@ -194,6 +233,8 @@ def _authorized_event_id(event: dict[str, Any], requested_event_id: Any) -> str:
 
 def _start_workflow(body: dict[str, Any]) -> dict[str, Any]:
     if not STATE_MACHINE_ARN:
+        if ALLOW_PUBLIC_API:
+            return _solve_and_persist(body)
         raise RuntimeError("STATE_MACHINE_ARN must be configured")
     import boto3
 
@@ -224,6 +265,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     method = _api_method(event)
     path = _api_path(event)
+    if method == "OPTIONS":
+        return _response(200, {"ok": True})
     if method == "GET" and path.endswith("/state"):
         query = event.get("queryStringParameters") or {}
         try:

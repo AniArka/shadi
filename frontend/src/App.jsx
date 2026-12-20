@@ -56,12 +56,12 @@ const DEFAULT_CONSTRAINTS = {
   dietary_grouping: true,
   family_grouping: true,
 };
-const EVENT_ID = import.meta.env.VITE_EVENT_ID;
+const EVENT_ID = import.meta.env.VITE_EVENT_ID || 'live-shaadi';
 const API_ROOT = (import.meta.env.VITE_API_URL || '').replace(/\/(solve|state)\/?$/, '').replace(/\/$/, '');
 const AUTH_DOMAIN = (import.meta.env.VITE_COGNITO_DOMAIN || '').replace(/\/$/, '');
 const COGNITO_CLIENT_ID = import.meta.env.VITE_COGNITO_CLIENT_ID;
 const AUTH_REDIRECT_URI = import.meta.env.VITE_AUTH_REDIRECT_URI || `${window.location.origin}/`;
-const LOCAL_API = import.meta.env.VITE_LOCAL_API === 'true';
+const LOCAL_API = import.meta.env.VITE_LOCAL_API === 'true' || Boolean(API_ROOT && !AUTH_DOMAIN && !COGNITO_CLIENT_ID);
 const AUTH_CONFIGURED = Boolean(EVENT_ID && API_ROOT && (LOCAL_API || (AUTH_DOMAIN && COGNITO_CLIENT_ID)));
 const STATE_URL = `${API_ROOT}/state?event_id=${encodeURIComponent(EVENT_ID || '')}`;
 
